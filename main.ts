@@ -1,7 +1,7 @@
-// Token radar, model radar-2: snapshot in, board + dashboard + dossier out.
+// Token radar, model radar-3: snapshot in, board + dashboard + dossier out.
 //
 // Reads the sealed snapshot (default /input/snapshot.json, or --input <file|dir>),
-// scores every pre-token protocol with lib/model.ts, writes the ranked board to
+// scores every pre-token protocol with lib/model2.ts, writes the ranked board to
 // board.json, the dashboard's data to data.js, and copies this folder's dashboard/
 // and screenshots/ into the output. Last, it writes dossier.json with the vendored
 // make.fun library, which the scorer rebuilds byte for byte.
@@ -12,7 +12,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { boardIssue, buildRadar, dataScript, parseSnapshot } from './lib/model.ts';
+import { boardIssue, buildRadar, dataScript, parseSnapshot } from './lib/model2.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -40,7 +40,7 @@ if (!existsSync(inputFile)) {
 const out = arg('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
 
 const snapshot = parseSnapshot(readFileSync(inputFile, 'utf8'));
-const { board, radar, calibration } = buildRadar(snapshot);
+const { board, radar, curve, odds } = buildRadar(snapshot);
 const issue = boardIssue(board, snapshot);
 if (issue !== null) {
   process.stderr.write(`token radar: the model wrote a board the gate refuses: ${issue}\n`);
@@ -85,6 +85,7 @@ writeFileSync(join(out, 'dossier.json'), dossier);
 
 process.stdout.write(
   `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.early_size} early, ${radar.live_size} live set aside)\n` +
-    `token radar: global multiple ${calibration.global_multiple} from ${calibration.global_peers} tokenized peers; categories with own median: ${calibration.by_category.size}\n` +
+    `token radar: size curve log(mcap) = ${curve.intercept.toFixed(4)} + ${curve.slope.toFixed(4)} * log(TVL) over ${curve.peers} priced peers; holdout median |log error| ${curve.holdout.median_abs_log_error.toFixed(4)}, category offsets kept: ${curve.holdout.offsets_kept}\n` +
+    `token radar: odds model lambda ${odds.lambda} on ${odds.positives}/${odds.total} recorded-token labels; holdout AUC ${odds.holdout.auc.toFixed(4)}, Brier ${odds.holdout.brier.toFixed(4)} (null ${odds.holdout.null_brier.toFixed(4)})\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (${dashFiles.length} files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')} (${dossier.length} bytes)\n`,
 );
