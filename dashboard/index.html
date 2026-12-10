@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Launch Radar — pre-token protocols ranked by implied value</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header>
+  <h1>Token Launch Radar</h1>
+  <p id="meta">Loading…</p>
+  <div id="stats" class="stats"></div>
+</header>
+<main>
+  <section class="how">
+    <h2>How the implied value works</h2>
+    <p>Every protocol on this board is one the snapshot <strong>records no token</strong> for — no CoinGecko id, no symbol, no market cap. That is a record, not proof: a protocol can have a token the snapshot does not carry. Wrapped, staked and bridged forms of tokens that already trade are kept off the board by the same exclusion rules that define the watchlist.</p>
+    <p>The model scores each protocol from the snapshot's own numbers only. It first calibrates itself on the snapshot's already-tokenized protocols: a category's multiple is the median market-cap-to-TVL ratio of its tokenized peers (a category needs at least 3 peers, otherwise the snapshot-wide median applies), clamped to 0.05–0.60. Then, per protocol:</p>
+    <p class="formula">implied value = TVL × category multiple × growth factor × maturity factor</p>
+    <p>The growth factor is 1 + clamp(7-day TVL change, −60%, +120%) × 0.5. The maturity factor runs 0.60–1.00 over the protocol's first three years tracked (age unknown counts as one year). The snapshot carries market cap, not fully diluted value, so the multiples are market-cap multiples: for low-float tokens a fully diluted figure would run higher, which makes these implied values conservative on that axis. Already-trading tokens are never ranked here — the Live tab shows them at the market's own market cap.</p>
+  </section>
+
+  <nav class="tabs">
+    <button id="tab-board" class="tab active" type="button">Pre-token board</button>
+    <button id="tab-live" class="tab" type="button">Live tokens — already trading</button>
+  </nav>
+
+  <div class="controls">
+    <input id="q" type="search" placeholder="Search a protocol…" aria-label="Search protocols">
+    <select id="cat" aria-label="Filter by category"><option value="">All categories</option></select>
+    <select id="sort" aria-label="Sort rows">
+      <option value="implied">Implied value ↓</option>
+      <option value="tvl">TVL ↓</option>
+      <option value="growth">7d change ↓</option>
+    </select>
+    <span id="count" class="count"></span>
+  </div>
+
+  <section id="detail" hidden>
+    <button id="d-close" type="button" aria-label="Close detail">×</button>
+    <h2 id="d-name"></h2>
+    <p id="d-sub" class="muted"></p>
+    <table class="breakdown">
+      <tbody>
+        <tr><th>TVL (snapshot)</th><td id="d-tvl" class="num"></td></tr>
+        <tr><th>Category multiple</th><td id="d-mult" class="num"></td></tr>
+        <tr><th>Growth factor</th><td id="d-growth" class="num"></td></tr>
+        <tr><th>Maturity factor</th><td id="d-mat" class="num"></td></tr>
+        <tr class="total"><th>Implied value</th><td id="d-implied" class="num"></td></tr>
+      </tbody>
+    </table>
+    <h3>Farm plan</h3>
+    <ol id="d-farm"></ol>
+    <p class="note" id="d-note"></p>
+  </section>
+
+  <table id="board">
+    <thead><tr><th>#</th><th>Protocol</th><th>Category</th><th>Chains</th><th class="num">TVL</th><th class="num">7d</th><th class="num">Multiple</th><th class="num">Implied value</th></tr></thead>
+    <tbody></tbody>
+  </table>
+
+  <table id="livetable" hidden>
+    <thead><tr><th>Protocol</th><th>Category</th><th>Chains</th><th class="num">TVL</th><th class="num">Market cap</th><th class="num">7d</th></tr></thead>
+    <tbody></tbody>
+  </table>
+
+  <p class="note">Data: one sealed DefiLlama snapshot (see header for its date); nothing on this page is fetched live. “Records no token” describes the snapshot's record for a protocol, never a guarantee about the protocol itself. Farm plans are derived from each protocol's category, chains, TVL and age; no plan assumes a points program exists — step five always says to check the protocol's own page, and never to pay to claim.</p>
+</main>
+<script src="../data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
