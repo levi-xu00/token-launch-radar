@@ -87,5 +87,6 @@ process.stdout.write(
   `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.early_size} early, ${radar.live_size} live set aside)\n` +
     `token radar: size curve log(mcap) = ${curve.intercept.toFixed(4)} + ${curve.slope.toFixed(4)} * log(TVL) over ${curve.peers} priced peers; holdout median |log error| ${curve.holdout.median_abs_log_error.toFixed(4)}, category offsets kept: ${curve.holdout.offsets_kept}\n` +
     `token radar: odds model lambda ${odds.lambda} on ${odds.positives}/${odds.total} recorded-token labels; holdout AUC ${odds.holdout.auc.toFixed(4)}, Brier ${odds.holdout.brier.toFixed(4)} (null ${odds.holdout.null_brier.toFixed(4)})\n` +
+    `token radar: bootstrap rank intervals B=${radar.validation.bootstrap.replicates}; verdicts FARM ${radar.validation.verdict_counts.FARM} / MARGINAL ${radar.validation.verdict_counts.MARGINAL} / SKIP ${radar.validation.verdict_counts.SKIP}\n` +
     `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (${dashFiles.length} files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')} (${dossier.length} bytes)\n`,
 );

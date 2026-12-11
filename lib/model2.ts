@@ -43,15 +43,18 @@
 
 import {
   ageDays,
+  capitalFor,
   dataScript,
   farmSteps,
+  gasUsdFor,
+  holdDaysFor,
   isPreToken,
   parseSnapshot,
   stepText,
   type Snapshot,
   type SnapshotProtocol,
 } from './model.ts';
-import { auc, brier, huber, logisticFit, logisticPredict, median, quantile, stratifiedSplit } from './stats.ts';
+import { auc, brier, huber, logisticFit, logisticPredict, median, mulberry32, quantile, sigmoid, stratifiedSplit } from './stats.ts';
 
 export { dataScript, parseSnapshot };
 export type { Snapshot, SnapshotProtocol };
@@ -393,6 +396,184 @@ export function odds12(odds: OddsModel, p: SnapshotProtocol, asOf: string): numb
   return Math.min(1, Math.max(0, (paNext - pa) / (1 - pa)));
 }
 
+
+// ---------------------------------------------------------------------------
+// Bootstrap rank intervals: how much of a row's rank is sampling noise.
+// ---------------------------------------------------------------------------
+
+/** Bootstrap replicates behind every rank interval. */
+export const BOOTSTRAP_B = 200;
+
+/**
+ * Rank intervals by nonparametric bootstrap, B=200, seed SEED+1. Each
+ * replicate resamples the 128 priced peers (curve refit by Huber) and all
+ * 758 protocols (odds refit at the production lambda, warm-started from the
+ * production weights, standardization held at the production means/stds so
+ * the replicate varies the sample, not the ruler), rescores every board row
+ * as curve value x odds12, and reranks. rank_lo/rank_hi are the 10th/90th
+ * percentiles of a row's replicate ranks. Deterministic: one mulberry32
+ * stream drives every draw, in a fixed order.
+ */
+export function bootstrapRanks(
+  snapshot: Snapshot,
+  curve: CurveModel,
+  odds: OddsModel,
+  boardProtocols: SnapshotProtocol[],
+): Map<string, { rank_lo: number; rank_hi: number }> {
+  const rand = mulberry32(SEED + 1);
+  const peers = snapshot.protocols.filter((p) => (p.mcap_usd ?? 0) > 0 && p.tvl_usd > 0);
+  const peerX = peers.map((p) => Math.log(p.tvl_usd));
+  const peerY = peers.map((p) => Math.log(p.mcap_usd!));
+  const labels = snapshot.protocols.map((p) => (recordsToken(p) ? 1 : 0));
+  const rawAll = snapshot.protocols.map((p) => rawFeatures(p, snapshot.as_of, odds.categories, odds.chains));
+  const zAll = rawAll.map((r) => r.map((v, j) => (v - odds.means[j]!) / odds.stds[j]!));
+  const d = odds.weights.length;
+  // Board rows' standardized features at their age and age+365, computed once.
+  const boardZ = boardProtocols.map((p) => {
+    const age = ageDays(snapshot.as_of, p.listed_at) ?? UNKNOWN_AGE_DAYS;
+    const z = (a: number) => rawFeatures(p, snapshot.as_of, odds.categories, odds.chains, a).map((v, j) => (v - odds.means[j]!) / odds.stds[j]!);
+    return { slug: p.slug, logTvl: Math.log(Math.max(1, p.tvl_usd)), zNow: z(age), zNext: z(age + 365) };
+  });
+  const ranksBySlug = new Map<string, number[]>(boardZ.map((b) => [b.slug, []]));
+  const nAll = snapshot.protocols.length;
+  for (let rep = 0; rep < BOOTSTRAP_B; rep++) {
+    // Curve replicate: resample peers with replacement, Huber refit.
+    const bx: number[] = [];
+    const by: number[] = [];
+    for (let i = 0; i < peers.length; i++) {
+      const k = Math.floor(rand() * peers.length);
+      bx.push(peerX[k]!);
+      by.push(peerY[k]!);
+    }
+    const fit = huber(bx, by);
+    // Odds replicate: resample all protocols, warm-started logistic refit.
+    const idx: number[] = [];
+    for (let i = 0; i < nAll; i++) idx.push(Math.floor(rand() * nAll));
+    const w = [...odds.weights];
+    let intercept = odds.intercept;
+    const step = 0.5;
+    for (let iter = 0; iter < 60; iter++) {
+      const grad = new Array<number>(d).fill(0);
+      let gradB = 0;
+      for (const i of idx) {
+        const row = zAll[i]!;
+        let zz = intercept;
+        for (let j = 0; j < d; j++) zz += w[j]! * row[j]!;
+        const err = sigmoid(zz) - labels[i]!;
+        for (let j = 0; j < d; j++) grad[j] += (row[j]! * err) / nAll;
+        gradB += err / nAll;
+      }
+      for (let j = 0; j < d; j++) w[j] -= step * (grad[j]! + (odds.lambda * w[j]!) / nAll);
+      intercept -= step * gradB;
+    }
+    const scored = boardZ.map((b) => {
+      const value = Math.exp(fit.intercept + fit.slope * b.logTvl);
+      const prob = (z: number[]) => {
+        let zz = intercept;
+        for (let j = 0; j < d; j++) zz += w[j]! * z[j]!;
+        return sigmoid(zz);
+      };
+      const pa = prob(b.zNow);
+      const o = pa >= 1 ? 0 : Math.min(1, Math.max(0, (prob(b.zNext) - pa) / (1 - pa)));
+      return { slug: b.slug, score: value * o };
+    });
+    scored.sort((a, b2) => b2.score - a.score || (a.slug < b2.slug ? -1 : 1));
+    scored.forEach((r, i) => ranksBySlug.get(r.slug)!.push(i + 1));
+  }
+  const out = new Map<string, { rank_lo: number; rank_hi: number }>();
+  for (const [slug, ranks] of ranksBySlug) {
+    out.set(slug, {
+      rank_lo: Math.max(1, Math.round(quantile(ranks, 0.1))),
+      rank_hi: Math.min(boardProtocols.length, Math.round(quantile(ranks, 0.9))),
+    });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// The costed farm verdict: is farming this row worth the gas and the hours?
+// ---------------------------------------------------------------------------
+
+/**
+ * Every verdict assumption, stated in one place and printed on the dashboard.
+ * None of these is a snapshot fact: the snapshot carries no points program,
+ * no airdrop promise and no drop size, so drop_pct and farm penetration are
+ * scenario assumptions, labelled as such wherever the verdict appears.
+ */
+export const VERDICT_ASSUMPTIONS = {
+  /** Assumed airdrop pool as a share of the curve value (scenario, not a promise). */
+  drop_pct: 0.05,
+  /** Sensitivity cases for drop_pct. */
+  drop_pct_sensitivity: [0.025, 0.1],
+  /** Assumed competing farm capital as a share of the protocol's TVL. */
+  farm_penetration: 0.01,
+  /** Risk-free hurdle: 3-month U.S. Treasury par yield, 2026-12-10 (U.S. Treasury, Daily Treasury Par Yield Curve Rates). */
+  tbill_rate: 0.0436,
+  tbill_as_of: '2026-12-10',
+  tbill_source: 'U.S. Treasury, Daily Treasury Par Yield Curve Rates, 3 Mo',
+  /** FARM requires at least this expected value per hour of work. */
+  farm_usd_per_hr: 5,
+};
+
+/** One row's costed verdict. */
+export interface FarmVerdict {
+  verdict: 'FARM' | 'MARGINAL' | 'SKIP';
+  capital_usd: number;
+  hold_days: number;
+  gas_total_usd: number;
+  minutes_total: number;
+  /** Assumed pool: curve value x drop_pct. Curve value, never the odds-weighted implied, or odds would count twice. */
+  pool_usd: number;
+  share: number;
+  expected_usd: number;
+  ev_usd: number;
+  usd_per_hr: number;
+  ev_drop_2_5pct_usd: number;
+  ev_drop_10pct_usd: number;
+}
+
+const round2 = (n: number): number => Math.round(n * 100) / 100;
+
+/**
+ * Cost one row's farm plan. Inputs reuse the plan's own numbers: capital
+ * tier and hold days from lib/model.ts, gas per transaction from gasUsdFor
+ * (setup wallet + deposit + one weekly action per week + withdraw), minutes
+ * from the steps' stated times (5+15 setup, 10/week, 10 claim check, 5 log;
+ * the hold itself is passive). Expected return is pro-rata: pool x share x
+ * odds12, where the pool is built on the curve value so the launch odds
+ * enter exactly once. EV subtracts gas and the T-bill opportunity cost of
+ * the locked capital; $/hr divides by the active hours.
+ */
+export function farmVerdict(p: SnapshotProtocol, age: number | null, curveValueUsd: number, odds: number): FarmVerdict {
+  const a = VERDICT_ASSUMPTIONS;
+  const capital = capitalFor(p);
+  const hold = holdDaysFor(age);
+  const weeks = Math.ceil(hold / 7);
+  const gasTotal = gasUsdFor(p) * (weeks + 3);
+  const minutes = 35 + 10 * weeks;
+  const pool = curveValueUsd * a.drop_pct;
+  const share = capital / (capital + p.tvl_usd * a.farm_penetration);
+  const expected = pool * share * odds;
+  const hurdle = (capital * a.tbill_rate * hold) / 365;
+  const ev = expected - gasTotal - hurdle;
+  const usdPerHr = ev / (minutes / 60);
+  const evAt = (dropPct: number) => curveValueUsd * dropPct * share * odds - gasTotal - hurdle;
+  return {
+    verdict: ev <= 0 ? 'SKIP' : usdPerHr >= a.farm_usd_per_hr ? 'FARM' : 'MARGINAL',
+    capital_usd: capital,
+    hold_days: hold,
+    gas_total_usd: round2(gasTotal),
+    minutes_total: minutes,
+    pool_usd: Math.round(pool),
+    share,
+    expected_usd: round2(expected),
+    ev_usd: round2(ev),
+    usd_per_hr: round2(usdPerHr),
+    ev_drop_2_5pct_usd: round2(evAt(a.drop_pct_sensitivity[0]!)),
+    ev_drop_10pct_usd: round2(evAt(a.drop_pct_sensitivity[1]!)),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // The board.
 // ---------------------------------------------------------------------------
@@ -420,6 +601,11 @@ export interface BoardRow {
   odds12: number;
   /** Disclosure flag for rows admitted with a caveat, else null. */
   flag: RowFlag | null;
+  /** Bootstrap 10-90 percentile rank interval (B=200). */
+  rank_lo: number;
+  rank_hi: number;
+  /** Costed farm verdict under the stated scenario assumptions. */
+  verdict: FarmVerdict;
   model: {
     curve_value_usd: number;
     curve_multiple: number;
@@ -445,12 +631,10 @@ export interface RadarRow {
   value_usd: number;
   odds12: number;
   flag: RowFlag | null;
-  multiple: number;
-  category_peers: number;
-  category_median: number | null;
-  growth_pct: number;
-  growth_multiplier: number;
-  maturity_multiplier: number;
+  rank_lo: number;
+  rank_hi: number;
+  verdict: FarmVerdict;
+  curve_multiple: number;
   farm_steps: string[];
 }
 
@@ -470,6 +654,9 @@ export interface Validation {
   curve: CurveModel['holdout'] & { peers: number; intercept: number; slope: number };
   odds: OddsModel['holdout'] & { lambda: number; positives: number; total: number };
   reconciliation: Reconciliation;
+  bootstrap: { replicates: number; seed: number };
+  verdict_assumptions: typeof VERDICT_ASSUMPTIONS;
+  verdict_counts: { FARM: number; MARGINAL: number; SKIP: number };
 }
 
 /** Everything the dashboard needs under radar-3. */
@@ -521,8 +708,10 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     return { p, flag, value, odds: o, expected };
   });
   scored.sort((a, b) => b.expected - a.expected || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
+  const intervals = bootstrapRanks(snapshot, curve, odds, scored.map((s) => s.p));
   const board: BoardRow[] = scored.map((s, i) => {
     const age = ageDays(snapshot.as_of, s.p.listed_at);
+    const interval = intervals.get(s.p.slug)!;
     return {
       rank: i + 1,
       slug: s.p.slug,
@@ -541,6 +730,9 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       value_usd: Math.round(s.value),
       odds12: round4(s.odds),
       flag: s.flag,
+      rank_lo: interval.rank_lo,
+      rank_hi: interval.rank_hi,
+      verdict: farmVerdict(s.p, age, s.value, s.odds),
       model: {
         curve_value_usd: Math.round(s.value),
         curve_multiple: round4(s.value / Math.max(1, s.p.tvl_usd)),
@@ -565,6 +757,13 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       curve: { ...curve.holdout, peers: curve.peers, intercept: curve.intercept, slope: curve.slope },
       odds: { ...odds.holdout, lambda: odds.lambda, positives: odds.positives, total: odds.total },
       reconciliation: reconcile(snapshot),
+      bootstrap: { replicates: BOOTSTRAP_B, seed: SEED + 1 },
+      verdict_assumptions: VERDICT_ASSUMPTIONS,
+      verdict_counts: {
+        FARM: board.filter((r) => r.verdict.verdict === 'FARM').length,
+        MARGINAL: board.filter((r) => r.verdict.verdict === 'MARGINAL').length,
+        SKIP: board.filter((r) => r.verdict.verdict === 'SKIP').length,
+      },
     },
     rows: board.map((r) => ({
       rank: r.rank,
@@ -581,12 +780,10 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       value_usd: r.value_usd,
       odds12: r.odds12,
       flag: r.flag,
-      multiple: r.model.curve_multiple,
-      category_peers: curve.peers,
-      category_median: null,
-      growth_pct: Math.min(120, Math.max(-60, r.change_7d ?? 0)),
-      growth_multiplier: 1,
-      maturity_multiplier: 1,
+      rank_lo: r.rank_lo,
+      rank_hi: r.rank_hi,
+      verdict: r.verdict,
+      curve_multiple: r.model.curve_multiple,
       farm_steps: r.farm_steps,
     })),
     live,
@@ -613,6 +810,7 @@ export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null
     for (const s of steps) if (s.length < 20 || s.length > 600) return `${r.slug} has a farm step of ${s.length} characters`;
     if (!Number.isSafeInteger(r.implied_value_usd) || r.implied_value_usd <= 0) return `${r.slug} has implied value ${r.implied_value_usd}`;
     if (r.implied_value_usd > 100_000_000_000_000) return `${r.slug} has implied value over the cap`;
+    if (!(r.rank_lo >= 1 && r.rank_lo <= r.rank_hi && r.rank_hi <= board.length)) return `${r.slug} has rank interval ${r.rank_lo}-${r.rank_hi}`;
   }
   return null;
 }

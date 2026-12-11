@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Token Launch Radar — pre-token protocols ranked by implied value</title>
+<title>Token Launch Radar — pre-token protocols ranked by expected value</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
@@ -13,12 +13,26 @@
   <div id="stats" class="stats"></div>
 </header>
 <main>
+  <section class="how" id="evidence">
+    <h2>Evidence first: every protocol accounted for</h2>
+    <p id="integrity"></p>
+    <p id="validation"></p>
+    <h3>Top 10 by expected value (curve value × 12-month launch odds)</h3>
+    <table id="top10">
+      <thead><tr><th>#</th><th>Protocol</th><th class="num">Curve value</th><th class="num">Odds 12m</th><th class="num">Expected</th><th class="num">Rank interval</th><th>Verdict</th><th class="num">EV / hr</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </section>
+
   <section class="how">
-    <h2>How the implied value works</h2>
-    <p>Every protocol on this board is one the snapshot <strong>records no token</strong> for — no CoinGecko id, no symbol, no market cap. That is a record, not proof: a protocol can have a token the snapshot does not carry. Wrapped, staked and bridged forms of tokens that already trade are kept off the board by the same exclusion rules that define the watchlist.</p>
-    <p>The model scores each protocol from the snapshot's own numbers only. It first calibrates itself on the snapshot's already-tokenized protocols: a category's multiple is the median market-cap-to-TVL ratio of its tokenized peers (a category needs at least 3 peers, otherwise the snapshot-wide median applies), clamped to 0.05–0.60. Then, per protocol:</p>
-    <p class="formula">implied value = TVL × category multiple × growth factor × maturity factor</p>
-    <p>The growth factor is 1 + clamp(7-day TVL change, −60%, +120%) × 0.5. The maturity factor runs 0.60–1.00 over the protocol's first three years tracked (age unknown counts as one year). The snapshot carries market cap, not fully diluted value, so the multiples are market-cap multiples: for low-float tokens a fully diluted figure would run higher, which makes these implied values conservative on that axis. Already-trading tokens are never ranked here — the Live tab shows them at the market's own market cap.</p>
+    <h2>How the ranking works</h2>
+    <p>Every protocol on this board is one the snapshot <strong>records no token</strong> for — no CoinGecko id, no symbol, no market cap. That is a record, not proof: a protocol can have a token the snapshot does not carry. Wrapped, staked and bridged forms of tokens that already trade are kept off the board by the same exclusion rules that define the watchlist. Two flagged groups stay on the board, disclosed rather than hidden: rows the house watchlist omits for a parentProtocol field the snapshot does not carry (<em>parent unverified</em>), and three name-evident derivatives (<em>name derivative</em>).</p>
+    <p class="formula">expected value = curve value × odds12</p>
+    <p><strong>Curve value</strong> is a size curve: log(market cap) regressed on log(TVL) over the snapshot's priced peers (market cap &gt; 0), fit with Huber robust regression. Category intercept offsets were tested on a holdout and dropped — they did not improve the median error, so one line serves every category. The snapshot carries market cap, not fully diluted value, so values are market-cap based and conservative for low-float tokens.</p>
+    <p><strong>Odds12</strong> is the modelled probability a pre-token protocol records a token within twelve months, from a cross-sectional logistic regression (log TVL, age, clamped 7-day change, category, first chain; labels follow the snapshot's own definition: a token is recorded when gecko_id or symbol is set). The twelve-month figure is an age-gradient approximation, [P(a+365) − P(a)] / [1 − P(a)] read off one snapshot — <strong>not a longitudinal backtest</strong>. Holdout AUC and Brier are printed above, whatever they came out as.</p>
+    <p><strong>Rank interval</strong> is a bootstrap 10–90 percentile (B=200, fixed seed): peers and protocols are resampled, both models refit, every row rescored and reranked. A wide interval means the rank is mostly sampling noise.</p>
+    <p id="verdict-how"></p>
+    <p>Already-trading tokens are never ranked here — the Live tab shows them at the market's own market cap.</p>
   </section>
 
   <nav class="tabs">
@@ -30,9 +44,11 @@
     <input id="q" type="search" placeholder="Search a protocol…" aria-label="Search protocols">
     <select id="cat" aria-label="Filter by category"><option value="">All categories</option></select>
     <select id="sort" aria-label="Sort rows">
-      <option value="implied">Implied value ↓</option>
+      <option value="implied">Expected value ↓</option>
       <option value="tvl">TVL ↓</option>
       <option value="growth">7d change ↓</option>
+      <option value="odds">Odds 12m ↓</option>
+      <option value="evhr">EV / hr ↓</option>
     </select>
     <span id="count" class="count"></span>
   </div>
@@ -44,10 +60,12 @@
     <table class="breakdown">
       <tbody>
         <tr><th>TVL (snapshot)</th><td id="d-tvl" class="num"></td></tr>
-        <tr><th>Category multiple</th><td id="d-mult" class="num"></td></tr>
-        <tr><th>Growth factor</th><td id="d-growth" class="num"></td></tr>
-        <tr><th>Maturity factor</th><td id="d-mat" class="num"></td></tr>
-        <tr class="total"><th>Implied value</th><td id="d-implied" class="num"></td></tr>
+        <tr><th>Curve value</th><td id="d-curve" class="num"></td></tr>
+        <tr><th>Odds, next 12 months</th><td id="d-odds" class="num"></td></tr>
+        <tr><th>Rank interval (bootstrap)</th><td id="d-interval" class="num"></td></tr>
+        <tr class="total"><th>Expected value</th><td id="d-implied" class="num"></td></tr>
+        <tr><th>Farm verdict</th><td id="d-verdict" class="num"></td></tr>
+        <tr><th>Verdict arithmetic</th><td id="d-verdict-math" class="num"></td></tr>
       </tbody>
     </table>
     <h3>Farm plan</h3>
@@ -56,7 +74,7 @@
   </section>
 
   <table id="board">
-    <thead><tr><th>#</th><th>Protocol</th><th>Category</th><th>Chains</th><th class="num">TVL</th><th class="num">7d</th><th class="num">Multiple</th><th class="num">Implied value</th></tr></thead>
+    <thead><tr><th>#</th><th>Protocol</th><th>Category</th><th>Chains</th><th class="num">TVL</th><th class="num">7d</th><th class="num">Curve value</th><th class="num">Odds 12m</th><th class="num">Expected</th><th class="num">Rank interval</th><th>Verdict</th><th class="num">EV / hr</th></tr></thead>
     <tbody></tbody>
   </table>
 

@@ -406,8 +406,20 @@ function gasFor(p: SnapshotProtocol): string {
   return 'under $1 of gas';
 }
 
+/**
+ * The numeric gas budget behind gasFor's words, for the costed verdict:
+ * Ethereum $8, Bitcoin/Tron $2, every other chain $0.50 (the words say
+ * "under $1"; the verdict budgets half a dollar and discloses it).
+ */
+export function gasUsdFor(p: SnapshotProtocol): number {
+  const chain = chainOf(p);
+  if (chain === 'Ethereum') return 8;
+  if (chain === 'Bitcoin' || chain === 'Tron') return 2;
+  return 0.5;
+}
+
 /** How much capital one farm position needs, from the protocol's own TVL. */
-function capitalFor(p: SnapshotProtocol): number {
+export function capitalFor(p: SnapshotProtocol): number {
   if (p.tvl_usd >= 5_000_000_000) return 250;
   if (p.tvl_usd >= 1_000_000_000) return 150;
   if (p.tvl_usd >= 100_000_000) return 100;
@@ -415,7 +427,7 @@ function capitalFor(p: SnapshotProtocol): number {
 }
 
 /** How long to hold, from the protocol's age: younger protocols get a longer qualifying window. */
-function holdDaysFor(age: number | null): number {
+export function holdDaysFor(age: number | null): number {
   if (age === null) return 30;
   if (age < 180) return 60;
   if (age < 365) return 45;

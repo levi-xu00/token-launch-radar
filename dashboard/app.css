@@ -48,3 +48,10 @@ table.breakdown tr.total th, table.breakdown tr.total td { color: var(--accent);
 #d-farm { margin: 6px 0 0; padding-left: 20px; }
 #d-farm li { margin: 7px 0; }
 .note { color: var(--muted); font-size: 13px; margin-top: 12px; }
+.wl.flag { border-color: var(--down); color: var(--down); }
+.verdict { display: inline-block; padding: 0 7px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: .04em; }
+.v-farm { background: #14532d; color: #86efac; }
+.v-marginal { background: #713f12; color: #fde68a; }
+.v-skip { background: #3f1d1d; color: #fca5a5; }
+#evidence h3 { margin: 12px 0 6px; font-size: 15px; }
+#top10 { margin-bottom: 4px; }
